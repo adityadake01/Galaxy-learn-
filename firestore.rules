@@ -1,0 +1,213 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId
+    // Fields:
+    //   - userId: string (required)
+    //   - name: string (required)
+    //   - contact: string (required)
+    //   - role: string (required, 'admin' or 'user')
+    //
+    // Collection: results
+    // Document ID: auto-generated
+    // Fields:
+    //   - userId: string (required)
+    //   - name: string (required)
+    //   - score: number (required)
+    //   - totalQuestions: number (required)
+    //   - correctAnswers: number (required)
+    //   - wrongAnswers: number (required)
+    //   - createdAt: string (required)
+    //
+    // Collection: content
+    // Document ID: auto-generated
+    // Fields:
+    //   - type: string (required, 'ad', 'pdf', 'note', 'paper')
+    //   - title: string (required)
+    //   - description: string (optional)
+    //   - url: string (required)
+    //   - createdAt: string (required)
+    //
+    // Collection: certificates
+    // Document ID: auto-generated
+    // Fields:
+    //   - userId: string (required)
+    //   - title: string (required)
+    //   - url: string (required)
+    //   - createdAt: string (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (
+          (request.auth.token.email == "adityadake627@gmail.com" && request.auth.token.email_verified == true) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
+        );
+    }
+
+    function isTeacher() {
+      return isAuthenticated() &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher';
+    }
+
+    function isMonitor() {
+      return isAuthenticated() &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'monitor';
+    }
+
+    function isNotBanned() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBanned != true;
+    }
+    
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+    
+    function isValidUserCreate(data) {
+      return data.keys().hasAll(['userId', 'name', 'role']) &&
+             data.keys().hasOnly(['userId', 'name', 'contact', 'email', 'createdAt', 'role', 'class', 'isBanned', 'profilePhotoUrl']) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             (!('contact' in data) || (data.contact is string && data.contact.size() < 100)) &&
+             data.role in ['admin', 'teacher', 'monitor', 'user'] &&
+             (!('class' in data) || data.class in ['9th', '10th', '11th', '12th', 'none']) &&
+             (!('isBanned' in data) || data.isBanned is bool) &&
+             (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() < 2000)) &&
+             (!('email' in data) || data.email is string) &&
+             (!('createdAt' in data) || data.createdAt is string);
+    }
+
+    function isValidUserUpdate() {
+      let data = request.resource.data;
+      let existing = resource.data;
+      return data.keys().hasAll(['userId', 'name', 'role']) &&
+             data.keys().hasOnly(['userId', 'name', 'contact', 'email', 'createdAt', 'role', 'class', 'isBanned', 'profilePhotoUrl']) &&
+             data.userId == existing.userId &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             (!('contact' in data) || (data.contact is string && data.contact.size() < 100)) &&
+             data.role in ['admin', 'teacher', 'monitor', 'user'] &&
+             (!('class' in data) || data.class in ['9th', '10th', '11th', '12th', 'none']) &&
+             (!('isBanned' in data) || data.isBanned is bool) &&
+             (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() < 2000)) &&
+             (!('email' in data) || data.email is string) &&
+             (!('createdAt' in data) || data.createdAt is string);
+    }
+
+    function isValidUserResult(data) {
+      return hasOnlyAllowedFields(['userId', 'name', 'score', 'totalQuestions', 'correctAnswers', 'wrongAnswers', 'createdAt']) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.score is number &&
+             data.totalQuestions is number && data.totalQuestions >= 0 &&
+             data.correctAnswers is number && data.correctAnswers >= 0 &&
+             data.wrongAnswers is number && data.wrongAnswers >= 0 &&
+             data.createdAt is string;
+    }
+
+    function isValidContent(data) {
+      return data.keys().hasAll(['type', 'title', 'url', 'createdAt']) &&
+             data.keys().hasOnly(['type', 'title', 'description', 'url', 'createdAt']) &&
+             data.type in ['ad', 'pdf', 'note', 'paper'] &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+             data.url is string && data.url.size() > 0 && data.url.size() < 1000 &&
+             data.createdAt is string;
+    }
+
+    function isValidComplaint(data) {
+      return hasOnlyAllowedFields(['userId', 'userName', 'title', 'description', 'status', 'createdAt']) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.userName is string && data.userName.size() > 0 &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.description is string && data.description.size() > 0 && data.description.size() < 2000 &&
+             data.status in ['pending', 'resolved'] &&
+             data.createdAt is string;
+    }
+
+    function isValidCertificate(data) {
+      return hasOnlyAllowedFields(['userId', 'title', 'url', 'createdAt']) &&
+             data.userId is string && data.userId.size() > 0 &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.url is string && data.url.size() > 0 && data.url.size() < 1000 &&
+             data.createdAt is string;
+    }
+
+    function isValidQuestion(data) {
+      return hasOnlyAllowedFields(['text', 'options', 'correctAnswerIndex', 'createdAt']) &&
+             data.text is string && data.text.size() > 0 && data.text.size() < 1000 &&
+             data.options is list && data.options.size() == 4 &&
+             data.options[0] is string && data.options[0].size() > 0 && data.options[0].size() < 200 &&
+             data.options[1] is string && data.options[1].size() > 0 && data.options[1].size() < 200 &&
+             data.options[2] is string && data.options[2].size() > 0 && data.options[2].size() < 200 &&
+             data.options[3] is string && data.options[3].size() > 0 && data.options[3].size() < 200 &&
+             data.correctAnswerIndex is number && data.correctAnswerIndex >= 0 && data.correctAnswerIndex <= 3 &&
+             data.createdAt is string;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin() || isTeacher();
+      allow create: if isAuthenticated() && isValidUserCreate(request.resource.data) && 
+                    ((isOwner(userId) && request.resource.data.role == 'user' && request.resource.data.isBanned == false) || isAdmin());
+      allow update: if isAuthenticated() && isValidUserUpdate() && (
+                      isAdmin() ||
+                      (isTeacher() && request.resource.data.role in ['monitor', 'user'] && resource.data.role in ['monitor', 'user']) ||
+                      (isOwner(userId) && request.resource.data.role == resource.data.role && request.resource.data.isBanned == resource.data.isBanned)
+                    );
+      allow delete: if isAdmin();
+    }
+
+    match /complaints/{complaintId} {
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isTeacher();
+      allow create: if isNotBanned() && isValidComplaint(request.resource.data) && request.resource.data.status == 'pending';
+      allow update: if (isAdmin() || isTeacher()) && request.resource.data.keys().hasOnly(['status']) || 
+                    (isAdmin() || isTeacher()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin();
+    }
+
+    match /results/{resultId} {
+      allow read: if isNotBanned(); // Anyone authenticated and not banned can read for leaderboard
+      allow create: if isNotBanned() && isValidUserResult(request.resource.data);
+      allow update: if false; // Results are immutable
+      allow delete: if isAdmin();
+    }
+
+    match /content/{contentId} {
+      allow read: if isNotBanned();
+      allow create, update: if (isAdmin() || isTeacher() || isMonitor()) && isValidContent(request.resource.data);
+      allow delete: if isAdmin() || isTeacher() || isMonitor();
+    }
+
+    match /certificates/{certificateId} {
+      allow read: if isNotBanned() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create, update: if isAdmin() && isValidCertificate(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /questions/{questionId} {
+      allow read: if isNotBanned();
+      allow create, update: if (isAdmin() || isTeacher() || isMonitor()) && isValidQuestion(request.resource.data);
+      allow delete: if isAdmin() || isTeacher() || isMonitor();
+    }
+  }
+}
